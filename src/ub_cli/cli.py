@@ -9,6 +9,7 @@ HELP = """Usage: ub COMMAND [options]
   crap     Score function complexity and test coverage
   dry      Find structurally similar code
   mutate   Test whether mutations are caught
+  quality  Report how hard each function is to follow, or the change since a base
   check    Enforce all three ub-mode gates and the escape-hatch ratchet
   ratchet  Count escape hatches against .ub/ratchet, or guard .ub/ changes
   init     Set up repository quality checks and agent instructions
@@ -22,7 +23,7 @@ Run ub COMMAND --help for command-specific options.
 
 ENGINES = {"crap": "crapper", "dry": "dryer", "mutate": "mutator"}
 # Each command's module, imported on use.
-COMMANDS = {"update": "update", "skill": "skill", "check": "check", "ratchet": "ratchet",
+COMMANDS = {"update": "update", "skill": "skill", "check": "check", "ratchet": "ratchet", "quality": "quality",
             "init": "project", "hooks": "hooks"}
 
 

@@ -1,0 +1,392 @@
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from test_cli import invoke
+from test_ratchet import RepositoryTest, git
+
+from ub_cli import quality
+from ub_cli.cli import run
+
+# Each comment gives what its line adds to the cognitive score.
+PYTHON = '''\
+def f(a, b, items, v):
+    if a:  # 1
+        for x in items:  # 2
+            if x and b:  # 3, and 1 for `and`
+                pass
+        match v:
+            case 1:  # 1
+                return 1 if b else 2  # 3
+            case _:  # 1
+                pass
+    elif b:  # 1
+        try:
+            pass
+        except ValueError:  # 2
+            pass
+    return [y for y in items if y]  # 1
+'''
+GO = '''\
+package p
+
+func F(a, b bool, xs []int, v interface{}, c chan int) int {
+	if a { // 1
+		for _, x := range xs { // 2
+			if x > 0 && b { // 3, and 1 for &&
+				return x
+			}
+		}
+		switch {
+		case b: // 1
+			return 3
+		default: // 1
+			return 4
+		}
+	} else if b { // 1
+		switch v.(type) {
+		case int: // 1
+			return 5
+		}
+		select {
+		case <-c: // 1
+			return 6
+		}
+	} else {
+		return 2
+	}
+	return 0
+}
+'''
+RUST = '''\
+fn f(a: bool, b: bool, xs: &[i32]) -> Option<i32> {
+    if a { // 1
+        for x in xs { // 2
+            if *x > 0 && b { // 3, and 1 for &&
+                return Some(*x);
+            }
+        }
+        let v = g()?; // 1
+        match v {
+            1 => return Some(1), // 1
+            _ => {} // 1
+        }
+    } else if b { // 1
+        return None;
+    }
+    None
+}
+'''
+JAVA = '''\
+class A {
+  int f(boolean a, boolean b, int[] xs) {
+    if (a) { // 1
+      for (int x : xs) { // 2
+        if (x > 0 && b) { // 3, and 1 for &&
+          return x;
+        }
+      }
+      switch (xs.length) {
+        case 0: return 3; // 1
+        default: if (b) { return 4; } // 1, and 3 for the if
+      }
+      switch (xs.length) {
+        case 1 -> { if (b) { return 6; } } // 1, and 3 for the if
+        default -> { return 7; } // 1
+      }
+    } else if (b) { // 1
+      return 1;
+    }
+    if (a) if (b) return 5; // 1, and 2 for the if it holds
+    return 0;
+  }
+}
+'''
+TYPESCRIPT = '''\
+export function f(a: boolean, b: boolean, xs: number[], o?: {p?: number}, cb?: () => void): number {
+  if (a) { // 1
+    for (const x of xs) { // 2
+      if (x > 0 && b) { // 3, and 1 for &&
+        return x;
+      }
+    }
+    const y = o?.p ?? 0; // 1 for ?. and 1 for ??
+    cb?.(); // 1
+    switch (y) {
+      case 0: return 3; // 1
+      default: return b ? 4 : 5; // 1, and 3 for the ternary
+    }
+  } else if (b) { // 1
+    return 1;
+  }
+  return 0;
+}
+'''
+JAVASCRIPT = '''\
+function h(a, b, cb) {
+  if (a) { // 1
+    cb?.(); // 1
+    return b ? 1 : 2; // 2
+  } else if (b) { // 1
+    return 3;
+  }
+  return 0;
+}
+'''
+CLOJURE = "(ns a)\n\n(defn f [a]\n  (if a 1 2))\n"
+SOURCES = {"a.py": PYTHON, "a.go": GO, "a.rs": RUST, "A.java": JAVA, "a.ts": TYPESCRIPT, "h.js": JAVASCRIPT,
+           "a.clj": CLOJURE}
+# path: (cognitive, cyclomatic, nesting, lines)
+SCORES = {"a.py": (16, 11, 3, 16), "a.go": (12, 10, 3, 27), "a.rs": (11, 9, 3, 17), "A.java": (21, 14, 3, 21),
+          "a.ts": (16, 12, 3, 18), "h.js": (5, 5, 2, 9), "a.clj": (None, 2, None, 2)}
+
+
+def project(test, sources):
+    directory = tempfile.TemporaryDirectory()
+    test.addCleanup(directory.cleanup)
+    root = Path(directory.name).resolve()
+    for name, text in sources.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text, encoding="utf-8")
+    return root
+
+
+def ub(*arguments):
+    return invoke(run, ["quality", *map(str, arguments)])
+
+
+class ScoreTests(unittest.TestCase):
+    def test_each_language_scores_a_function_as_its_comments_add_up(self):
+        rows = quality.measure(project(self, {}), SOURCES)
+        self.assertEqual(SCORES, {row.path: (row.cognitive, row.cyclomatic, row.nesting, row.lines) for row in rows})
+        self.assertEqual({"a.py": 1, "a.go": 3, "a.rs": 1, "A.java": 2, "a.ts": 1, "h.js": 1, "a.clj": 3},
+                         {row.path: row.line for row in rows})
+
+    def test_the_engines_keep_their_own_complexity_once_a_report_ends(self):
+        from ub_cli.vendor.crapper.languages import python, treesitter
+
+        quality.measure(project(self, {}), {"a.py": PYTHON})
+        self.assertIs(treesitter.complexity, python.complexity)
+
+
+FLAT = "def one(a):\n    return a\n"
+NESTED = "def two(a, b):\n    if a:\n        if b:\n            return 1\n    return 2\n"
+LOOP = "def three(a):\n    for x in a:\n        pass\n"
+
+
+class ReportTests(unittest.TestCase):
+    def test_rows_sort_worst_first_under_a_summary(self):
+        root = project(self, {"pkg/m.py": FLAT + "\n\n" + NESTED + "\n\n" + LOOP, "tests/test_m.py": NESTED})
+        self.assertEqual((0, "Quality: 3 functions, 4 cognitive, 6 CC, 10 lines\n"
+                             "  3 cognitive, 3 CC, 2 deep, 5 lines: pkg/m.py:5 pkg.m/two\n"
+                             "  1 cognitive, 2 CC, 1 deep, 3 lines: pkg/m.py:12 pkg.m/three\n"
+                             "  0 cognitive, 1 CC, 0 deep, 2 lines: pkg/m.py:1 pkg.m/one\n", ""), ub("--root", root))
+
+    def test_a_function_without_a_cognitive_score_shows_a_dash(self):
+        root = project(self, {"a.clj": CLOJURE})
+        self.assertEqual("Quality: 1 function, 0 cognitive, 2 CC, 2 lines\n"
+                         "  - cognitive, 2 CC, - deep, 2 lines: a.clj:3 a/f\n", ub("--root", root)[1])
+
+    def test_ten_rows_show_unless_all_is_asked(self):
+        root = project(self, {"m.py": "\n\n".join(FLAT.replace("one", f"f{n}") for n in range(12))})
+        lines = ub("--root", root)[1].splitlines()
+        self.assertEqual(["Quality: 12 functions, 0 cognitive, 12 CC, 24 lines",
+                          "  0 cognitive, 1 CC, 0 deep, 2 lines: m.py:1 m/f0"], lines[:2])
+        self.assertEqual(["  0 cognitive, 1 CC, 0 deep, 2 lines: m.py:37 m/f9", "  ... and 2 more; --all for all"],
+                         lines[10:])
+        self.assertEqual("  0 cognitive, 1 CC, 0 deep, 2 lines: m.py:45 m/f11", ub("--root", root, "--all")[1].splitlines()[12])
+        self.assertEqual(11, len(ub("--root", project(self, {"m.py": "\n\n".join([FLAT] * 10)}))[1].splitlines()))
+
+    def test_paths_narrow_the_report(self):
+        root = project(self, {"pkg/m.py": NESTED, "lib/n.py": LOOP, "docs/readme.md": "x\n"})
+        self.assertEqual("Quality: 1 function, 1 cognitive, 2 CC, 3 lines\n"
+                         "  1 cognitive, 2 CC, 1 deep, 3 lines: lib/n.py:1 lib.n/three\n", ub("--root", root, "lib")[1])
+        for path in ("missing", "docs", "docs/readme.md"):
+            self.assertEqual((2, "", f"ub quality: no source file under {path}\n"), ub("--root", root, "lib", path))
+
+    def test_a_test_file_is_reported_only_when_a_path_names_it(self):
+        root = project(self, {"pkg/m.py": NESTED, "tests/test_m.py": LOOP})
+        self.assertEqual("Quality: 1 function, 3 cognitive, 3 CC, 5 lines\n"
+                         "  3 cognitive, 3 CC, 2 deep, 5 lines: pkg/m.py:1 pkg.m/two\n", ub("--root", root)[1])
+        self.assertEqual("Quality: 1 function, 1 cognitive, 2 CC, 3 lines\n"
+                         "  1 cognitive, 2 CC, 1 deep, 3 lines: tests/test_m.py:1 tests.test_m/three\n",
+                         ub("--root", root, "tests/test_m.py")[1])
+
+    def test_a_root_that_is_no_directory_stops_the_report(self):
+        root = project(self, {"m.py": FLAT})
+        for missing in (root / "nope", root / "m.py"):
+            self.assertEqual((2, "", f"ub quality: no such directory: {missing}\n"), ub("--root", missing))
+
+    def test_a_grammar_that_fails_to_load_stops_the_report_with_the_cause(self):
+        from ub_cli.vendor.crapper.languages import treesitter
+
+        root = project(self, {"m.py": FLAT})
+        with patch.object(treesitter, "parser_for", side_effect=quality.ParserError("no grammar for python")):
+            self.assertEqual((2, "", "ub quality: no grammar for python\n"), ub("--root", root))
+
+    def test_a_project_without_source_files_reports_none(self):
+        self.assertEqual((0, "Quality: 0 functions, 0 cognitive, 0 CC, 0 lines\n", ""), ub("--root", project(self, {})))
+
+    def test_json_holds_every_row(self):
+        root = project(self, {"m.py": "\n\n".join(FLAT.replace("one", f"f{n}") for n in range(11)) + "\n\n" + NESTED})
+        status, out, _ = ub("--root", root, "--json")
+        report = json.loads(out)
+        self.assertEqual((0, None, {"cognitive": 3, "cyclomatic": 14, "lines": 27}, 12),
+                         (status, report["base"], report["total"], len(report["functions"])))
+        self.assertEqual({"path": "m.py", "line": 45, "name": "m/two", "language": "python", "cognitive": 3,
+                          "cyclomatic": 3, "nesting": 2, "lines": 5}, report["functions"][0])
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads any file")
+    def test_a_file_it_cannot_read_stops_the_report_with_the_cause(self):
+        root = project(self, {"m.py": FLAT})
+        (root / "m.py").chmod(0)
+        status, out, err = ub("--root", root)
+        self.assertEqual((2, ""), (status, out))
+        self.assertRegex(err, r"^ub quality: \[Errno 13\] Permission denied: '.*m\.py'\n$")
+
+    def test_usage(self):
+        self.assertEqual(2, ub("--bogus")[0])
+        status, out, _ = ub("--help")
+        self.assertEqual(0, status)
+        self.assertTrue(out.startswith("usage: ub quality [-h]"), out)
+        self.assertIn("Report how hard each function is to follow.", out)
+        self.assertIn("  quality  Report how hard each function is to follow, or the change since a base\n",
+                      invoke(run, ["--help"])[1])
+
+
+class SinceTests(RepositoryTest):
+    def setUp(self):
+        super().setUp()
+        for name, text in (("pkg/m.py", FLAT + "\n\n" + LOOP), ("pkg/gone.py", NESTED), ("lib/n.py", FLAT),
+                           ("lib/old.py", LOOP), ("tests/test_m.py", NESTED)):
+            self.write(name, text)
+        self.commit()
+        git(self.root, "branch", "topic")
+        # Main moves on after the fork: none of this is the topic's change.
+        self.write("lib/n.py", NESTED)
+        self.commit()
+        git(self.root, "checkout", "-q", "topic")
+        self.fork = git(self.root, "rev-parse", "main~1")[:7]
+
+    def change(self):
+        self.write("pkg/m.py", FLAT + "\n\n" + LOOP.replace("pass", "if x:\n            pass"))
+        (self.root / "pkg/gone.py").unlink()
+        (self.root / "tests/test_m.py").unlink()
+        (self.root / "lib/old.py").rename(self.root / "lib/renamed.py")
+        self.commit()
+        self.write("pkg/new.py", NESTED)
+
+    def test_only_what_differs_from_the_merge_base_is_reported_with_its_change(self):
+        self.change()
+        self.assertEqual((0, f"Quality since {self.fork}: 5 functions changed score, +2 cognitive, +1 CC, +1 lines\n"
+                             "  +3 cognitive, +3 CC, +2 deep, +5 lines: pkg/new.py:1 pkg.new/two (new)\n"
+                             "  +2 cognitive, +1 CC, +1 deep, +1 lines: pkg/m.py:5 pkg.m/three (was 1 cognitive)\n"
+                             "  +1 cognitive, +2 CC, +1 deep, +3 lines: lib/renamed.py:1 lib.renamed/three (new)\n"
+                             "  -1 cognitive, -2 CC, -1 deep, -3 lines: lib/old.py:1 lib.old/three (removed)\n"
+                             "  -3 cognitive, -3 CC, -2 deep, -5 lines: pkg/gone.py:1 pkg.gone/two (removed)\n", ""),
+                         ub("--root", self.root, "--base", "main"))
+
+    def test_paths_narrow_the_change_and_keep_a_removed_file_under_them(self):
+        self.change()
+        self.assertEqual(f"Quality since {self.fork}: 2 functions changed score, +0 cognitive, +0 CC, +0 lines\n"
+                         "  +1 cognitive, +2 CC, +1 deep, +3 lines: lib/renamed.py:1 lib.renamed/three (new)\n"
+                         "  -1 cognitive, -2 CC, -1 deep, -3 lines: lib/old.py:1 lib.old/three (removed)\n",
+                         ub("--root", self.root, "--base", "main", "lib")[1])
+
+    def test_nothing_changed_reports_no_function(self):
+        self.assertEqual((0, f"Quality since {self.fork}: 0 functions changed score, +0 cognitive, +0 CC, +0 lines\n", ""),
+                         ub("--root", self.root, "--base", "main"))
+
+    def test_json_gives_each_function_then_and_now(self):
+        self.change()
+        report = json.loads(ub("--root", self.root, "--base", "main", "--json", "pkg")[1])
+        self.assertEqual((git(self.root, "rev-parse", "main~1"), {"cognitive": 2, "cyclomatic": 1, "lines": 1}),
+                         (report["base"], report["total"]))
+        new, changed, removed = report["functions"]
+        self.assertEqual((None, "pkg.new/two", 3), (new["was"], new["now"]["name"], new["change"]["cognitive"]))
+        self.assertEqual((1, 3, {"cognitive": 2, "cyclomatic": 1, "nesting": 1, "lines": 1}),
+                         (changed["was"]["cognitive"], changed["now"]["cognitive"], changed["change"]))
+        self.assertEqual((None, "pkg.gone/two", -5), (removed["now"], removed["was"]["name"], removed["change"]["lines"]))
+
+    def test_two_functions_of_one_name_keep_their_own_rows(self):
+        self.write("pkg/m.py", LOOP + "\n\n" + LOOP)
+        self.commit()
+        git(self.root, "branch", "twins")
+        self.write("pkg/m.py", LOOP.replace("pass", "if x:\n            pass") + "\n\n" + LOOP)
+        self.assertEqual(f"Quality since {git(self.root, 'rev-parse', 'twins')[:7]}: 1 function changed score, "
+                         "+2 cognitive, +1 CC, +1 lines\n"
+                         "  +2 cognitive, +1 CC, +1 deep, +1 lines: pkg/m.py:1 pkg.m/three (was 1 cognitive)\n",
+                         ub("--root", self.root, "--base", "twins")[1])
+
+    def test_a_source_that_is_no_utf8_at_the_base_is_read_as_one_on_disk_is(self):
+        (self.root / "pkg/m.py").write_bytes(b"def latin(a):\n    return '\xff'\n")
+        self.commit()
+        git(self.root, "branch", "bytes")
+        (self.root / "pkg/m.py").write_bytes(b"def latin(a):\n    if a:\n        return '\xff'\n")
+        self.assertEqual(f"Quality since {git(self.root, 'rev-parse', 'bytes')[:7]}: 1 function changed score, "
+                         "+1 cognitive, +1 CC, +1 lines\n"
+                         "  +1 cognitive, +1 CC, +1 deep, +1 lines: pkg/m.py:1 pkg.m/latin (was 0 cognitive)\n",
+                         ub("--root", self.root, "--base", "bytes")[1])
+
+    def test_a_path_may_name_what_is_gone_and_must_name_a_source_on_one_side(self):
+        self.change()
+        self.assertEqual(f"Quality since {self.fork}: 1 function changed score, -3 cognitive, -3 CC, -5 lines\n"
+                         "  -3 cognitive, -3 CC, -2 deep, -5 lines: pkg/gone.py:1 pkg.gone/two (removed)\n",
+                         ub("--root", self.root, "--base", "main", "pkg/gone.py")[1])
+        self.assertEqual((2, "", "ub quality: no source file under nowhere\n"),
+                         ub("--root", self.root, "--base", "main", "pkg", "nowhere"))
+
+    def test_a_file_removed_where_no_report_looks_is_no_change(self):
+        for name in ("vendor/v.py", "pkg/build/gen.py", "tests/helper.py"):
+            self.write(name, NESTED)
+        self.commit()
+        git(self.root, "branch", "kept")
+        for name in ("vendor/v.py", "pkg/build/gen.py", "tests/helper.py", "pkg/gone.py"):
+            (self.root / name).unlink()
+        self.assertEqual(f"Quality since {git(self.root, 'rev-parse', 'kept')[:7]}: 1 function changed score, "
+                         "-3 cognitive, -3 CC, -5 lines\n"
+                         "  -3 cognitive, -3 CC, -2 deep, -5 lines: pkg/gone.py:1 pkg.gone/two (removed)\n",
+                         ub("--root", self.root, "--base", "kept")[1])
+
+    def test_a_file_dropped_from_the_index_and_kept_on_disk_is_no_change(self):
+        git(self.root, "rm", "--cached", "-q", "lib/n.py")
+        self.assertEqual(f"Quality since {self.fork}: 0 functions changed score, +0 cognitive, +0 CC, +0 lines\n",
+                         ub("--root", self.root, "--base", "main")[1])
+
+    def test_a_change_in_score_ranks_above_a_change_in_lines_alone(self):
+        self.write("lib/n.py", FLAT.replace("return a", "return a or a"))
+        self.write("pkg/m.py", FLAT.replace("return a", "b = a\n    c = b\n    return c") + "\n\n" + LOOP)
+        self.assertEqual(f"Quality since {self.fork}: 2 functions changed score, +1 cognitive, +1 CC, +2 lines\n"
+                         "  +1 cognitive, +1 CC, +0 deep, +0 lines: lib/n.py:1 lib.n/one (was 0 cognitive)\n"
+                         "  +0 cognitive, +0 CC, +0 deep, +2 lines: pkg/m.py:1 pkg.m/one (was 0 cognitive)\n",
+                         ub("--root", self.root, "--base", "main")[1])
+
+    def test_a_score_a_language_lacks_stays_a_dash_in_a_change(self):
+        self.write("a.clj", CLOJURE)
+        self.commit()
+        git(self.root, "branch", "clojure")
+        self.write("a.clj", CLOJURE.replace("(if a 1 2)", "(if a (if a 1 3) 2)"))
+        self.assertEqual(f"Quality since {git(self.root, 'rev-parse', 'clojure')[:7]}: 1 function changed score, "
+                         "+0 cognitive, +1 CC, +0 lines\n"
+                         "  - cognitive, +1 CC, - deep, +0 lines: a.clj:3 a/f (was - cognitive)\n",
+                         ub("--root", self.root, "--base", "clojure")[1])
+
+    def test_a_base_blob_git_cannot_read_stops_the_report_with_the_cause(self):
+        self.change()
+        blob = git(self.root, "rev-parse", "main~1:pkg/m.py")
+        (self.root / ".git/objects" / blob[:2] / blob[2:]).unlink()
+        status, out, err = ub("--root", self.root, "--base", "main")
+        self.assertEqual((2, ""), (status, out))
+        self.assertRegex(err, r"^ub quality: fatal: .+\n\Z")
+
+    def test_a_base_git_cannot_resolve_stops_the_report_with_the_cause(self):
+        status, out, err = ub("--root", self.root, "--base", "nope")
+        self.assertEqual((2, ""), (status, out))
+        self.assertRegex(err, r"^ub quality: fatal: Not a valid object name nope\n$")
+
+    def test_a_base_outside_a_repository_stops_the_report(self):
+        root = project(self, {"m.py": FLAT})
+        self.assertEqual((2, "", f"ub quality: {root} is not in a Git repository\n"), ub("--root", root, "--base", "main"))
