@@ -2,9 +2,10 @@
 name: ub-mode
 description: >
   Use the ub CLI for code complexity and coverage (ub crap), duplication
-  (ub dry), and mutation testing (ub mutate). Use when working in a repository
-  initialized with ub init, running UB quality checks, or when the user invokes
-  ub-mode or asks for the reduced principles.
+  (ub dry), mutation testing (ub mutate), and advisory function metrics
+  (ub quality). Use when working in a repository initialized with ub init,
+  running UB quality checks, or when the user invokes ub-mode or asks for
+  the reduced principles.
 ---
 
 # ub-mode
@@ -17,6 +18,10 @@ Every time you are asked to make a change follow:
 ## Repository workflow
 
 * Read the repository's AGENTS.md or CLAUDE.md and use its configured checks.
+* While editing, run `ub quality <path>` on the source you changed. Read the
+  highest-scoring functions first. For the branch comparison, use
+  `ub quality --base <ref>`. The numbers are advisory. Simplify a function
+  if that makes it easier to follow, not just to lower its score.
 * When `.ub/check` exists, run `./.ub/check` from the repository root after
   changing production code or tests, before declaring completion. It supplies
   the repository's scope, coverage command, and test command to `ub check`.

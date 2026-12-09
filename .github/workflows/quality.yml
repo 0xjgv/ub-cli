@@ -1,0 +1,35 @@
+name: Quality
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quality-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  report:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff
+        with:
+          version: '0.13.7'
+          enable-cache: false
+      - name: Report function changes against the PR base
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          UB: git+https://github.com/0xjgv/ub-cli.git@4d02841144aa362293dc1d1fea110b18bc51f012
+        run: |
+          report="$RUNNER_TEMP/ub-quality.txt"
+          uvx --no-config --python 3.11 --from "$UB" ub quality --base "$BASE_SHA" > "$report"
+          head -n 1 "$report"
+          { echo '### ub quality'; echo; sed 's/^/    /' "$report"; } >> "$GITHUB_STEP_SUMMARY"

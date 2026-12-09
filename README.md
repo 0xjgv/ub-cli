@@ -92,6 +92,11 @@ Edit `.ub/check` to change the commands later. Repeating `ub init` preserves
 that script; conflicting explicit command options fail instead of replacing it.
 `--root PATH` initializes a different project directory.
 
+After upgrading `ub`, rerun `ub init` without options to refresh `AGENTS.md`
+and `CLAUDE.md`. It preserves your `.ub/check`, `.ub/ratchet`, and instructions
+outside the managed blocks. If you also installed the personal skill, rerun
+`ub skill install`. Use `--force` only if you want to replace a differing copy.
+
 Installing the personal skill makes the workflow discoverable. The repository's
 instruction files remind agents to run `./.ub/check` after production-code or
 test changes and report any unresolved failures. CI should run the same command
@@ -381,6 +386,23 @@ Limits:
   added above another shifts their rows; the summary line still holds.
 - Clojure functions have a CC and no cognitive or deep, shown as `-`.
 - A nested function or lambda adds no depth.
+
+### Show the report on pull requests
+
+Copy [.github/workflows/quality.yml](.github/workflows/quality.yml) to the same
+path in your repository. From a pull request's Checks tab, open the **Quality**
+workflow run and read its summary. It compares the PR head to the merge base
+with the target branch. A high score never fails the job. A tool error, such
+as a missing base commit, does.
+
+The workflow needs only read access. It does not post a PR comment or run the
+project's tests. It uses `uvx` to run `ub` from a pinned commit, independent of
+the project under review. To match the scores developers see locally, set the
+SHA in `UB` to the commit of the release they use. It must include `ub quality`;
+v0.4.0 does not.
+
+The default scope is the whole repository. To narrow the report, add a path
+to the command, for example `ub quality --base "$BASE_SHA" src`.
 
 ## Development and releases
 
