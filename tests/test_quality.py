@@ -11,23 +11,30 @@ from test_ratchet import RepositoryTest, git
 from ub_cli import quality
 from ub_cli.cli import run
 
-# Each comment gives what its line adds to the cognitive score.
+# Each comment gives what its line adds to the cognitive score: a branch, loop or switch costs 1 plus
+# its depth, an if's else and each run of one operator cost 1, and an arm, `?.` and `?` cost 0.
 PYTHON = '''\
-def f(a, b, items, v):
+def f(a, b, c, items, v):
     if a:  # 1
-        for x in items:  # 2
-            if x and b:  # 3, and 1 for `and`
+        for x in items:  # 1 + 1
+            if x and b and c or a:  # 1 + 2, and 2 for the runs `and and` and `or`
                 pass
-        match v:
-            case 1:  # 1
-                return 1 if b else 2  # 3
-            case _:  # 1
+        else:  # 0, a loop's else
+            pass
+        match v:  # 1 + 1
+            case 1:  # 0
+                return 1 if b else 2  # 1 + 2, and 0 for its else
+            case _:  # 0
                 pass
     elif b:  # 1
         try:
             pass
-        except ValueError:  # 2
+        except ValueError:  # 1 + 1
             pass
+        else:  # 0, a try's else
+            pass
+    else:  # 1
+        return 0
     return [y for y in items if y]  # 1
 '''
 GO = '''\
@@ -35,27 +42,29 @@ package p
 
 func F(a, b bool, xs []int, v interface{}, c chan int) int {
 	if a { // 1
-		for _, x := range xs { // 2
-			if x > 0 && b { // 3, and 1 for &&
+		for _, x := range xs { // 1 + 1
+			if x > 0 && b && a || b { // 1 + 2, and 2 for the runs && && and ||
 				return x
 			}
 		}
-		switch {
-		case b: // 1
-			return 3
-		default: // 1
+		switch { // 1 + 1
+		case b: // 0
+			if a { // 1 + 2
+				return 3
+			}
+		default: // 0
 			return 4
 		}
 	} else if b { // 1
-		switch v.(type) {
-		case int: // 1
+		switch v.(type) { // 1 + 1
+		case int: // 0
 			return 5
 		}
-		select {
-		case <-c: // 1
+		select { // 1 + 1
+		case <-c: // 0
 			return 6
 		}
-	} else {
+	} else { // 1
 		return 2
 	}
 	return 0
@@ -64,18 +73,21 @@ func F(a, b bool, xs []int, v interface{}, c chan int) int {
 RUST = '''\
 fn f(a: bool, b: bool, xs: &[i32]) -> Option<i32> {
     if a { // 1
-        for x in xs { // 2
-            if *x > 0 && b { // 3, and 1 for &&
+        for x in xs { // 1 + 1
+            if *x > 0 && b && a || b { // 1 + 2, and 2 for the runs && && and ||
                 return Some(*x);
             }
         }
-        let v = g()?; // 1
-        match v {
-            1 => return Some(1), // 1
-            _ => {} // 1
+        let v = g()?; // 0
+        match v { // 1 + 1
+            1 => return Some(1), // 0
+            _ => if b { return None; } // 0 for the arm, and 1 + 2 for the if
         }
     } else if b { // 1
         return None;
+    } else { // 1
+        let Some(y) = g() else { return None }; // 0, a let's else
+        return Some(y);
     }
     None
 }
@@ -84,23 +96,25 @@ JAVA = '''\
 class A {
   int f(boolean a, boolean b, int[] xs) {
     if (a) { // 1
-      for (int x : xs) { // 2
-        if (x > 0 && b) { // 3, and 1 for &&
+      for (int x : xs) { // 1 + 1
+        if (x > 0 && b && a || b) { // 1 + 2, and 2 for the runs && && and ||
           return x;
         }
       }
-      switch (xs.length) {
-        case 0: return 3; // 1
-        default: if (b) { return 4; } // 1, and 3 for the if
+      switch (xs.length) { // 1 + 1
+        case 0: return 3; // 0
+        default: if (b) { return 4; } // 0 for the label, and 1 + 2 for the if
       }
-      switch (xs.length) {
-        case 1 -> { if (b) { return 6; } } // 1, and 3 for the if
-        default -> { return 7; } // 1
+      switch (xs.length) { // 1 + 1
+        case 1 -> { if (b) { return 6; } } // 0 for the label, and 1 + 2 for the if
+        default -> { return 7; } // 0
       }
     } else if (b) { // 1
       return 1;
+    } else { // 1
+      return 2;
     }
-    if (a) if (b) return 5; // 1, and 2 for the if it holds
+    if (a) if (b) return 5; // 1, and 1 + 1 for the if it holds
     return 0;
   }
 }
@@ -108,30 +122,37 @@ class A {
 TYPESCRIPT = '''\
 export function f(a: boolean, b: boolean, xs: number[], o?: {p?: number}, cb?: () => void): number {
   if (a) { // 1
-    for (const x of xs) { // 2
-      if (x > 0 && b) { // 3, and 1 for &&
+    for (const x of xs) { // 1 + 1
+      if (x > 0 && b && a || b) { // 1 + 2, and 2 for the runs && && and ||
         return x;
       }
     }
-    const y = o?.p ?? 0; // 1 for ?. and 1 for ??
-    cb?.(); // 1
-    switch (y) {
-      case 0: return 3; // 1
-      default: return b ? 4 : 5; // 1, and 3 for the ternary
+    const y = o?.p ?? 0; // 0 for ?. and 1 for ??
+    cb?.(); // 0
+    switch (y) { // 1 + 1
+      case 0: return 3; // 0
+      default: return b ? 4 : 5; // 0 for the arm, and 1 + 2 for the ternary
     }
   } else if (b) { // 1
     return 1;
+  } else { // 1
+    return 2;
   }
   return 0;
 }
 '''
 JAVASCRIPT = '''\
-function h(a, b, cb) {
+function h(a, b, c, cb) {
   if (a) { // 1
-    cb?.(); // 1
-    return b ? 1 : 2; // 2
-  } else if (b) { // 1
-    return 3;
+    cb?.(); // 0
+    return b ? 1 : 2; // 1 + 1
+  } else if (b && c && a || b) { // 1, and 2 for the runs && && and ||
+    switch (c) { // 1 + 1
+      case 1: return b ? 3 : 4; // 0 for the arm, and 1 + 2 for the ternary
+      default: return 5; // 0
+    }
+  } else { // 1
+    return 6;
   }
   return 0;
 }
@@ -140,8 +161,75 @@ CLOJURE = "(ns a)\n\n(defn f [a]\n  (if a 1 2))\n"
 SOURCES = {"a.py": PYTHON, "a.go": GO, "a.rs": RUST, "A.java": JAVA, "a.ts": TYPESCRIPT, "h.js": JAVASCRIPT,
            "a.clj": CLOJURE}
 # path: (cognitive, cyclomatic, nesting, lines)
-SCORES = {"a.py": (16, 11, 3, 16), "a.go": (12, 10, 3, 27), "a.rs": (11, 9, 3, 17), "A.java": (21, 14, 3, 21),
-          "a.ts": (16, 12, 3, 18), "h.js": (5, 5, 2, 9), "a.clj": (None, 2, None, 2)}
+SCORES = {"a.py": (18, 13, 3, 22), "a.go": (19, 13, 3, 29), "a.rs": (15, 12, 3, 20), "A.java": (23, 16, 3, 23),
+          "a.ts": (16, 14, 3, 20), "h.js": (12, 11, 3, 14), "a.clj": (None, 2, None, 2)}
+# The shapes baml codequality (baml-cli 0.27.0) scored in BAML, with the cognitive score and nesting it gave.
+BAML_SHAPES = '''\
+function nest(a: boolean, b: boolean, xs: number[]): number {
+  if (a) {
+    if (b) {
+      for (const x of xs) {
+        if (x > 1 && b) return 1;
+      }
+    } else if (a || b) return 2;
+    else return 3;
+  }
+  return 0;
+}
+
+function sw(v: number): number {
+  switch (v) {
+    case 1: return 1;
+    case 2: return 2;
+    default: return 0;
+  }
+}
+
+function chain(a: boolean, b: boolean, c: boolean, d: boolean): boolean {
+  return a && b && c || d;
+}
+
+function mixed(a: boolean, b: boolean, c: boolean, d: boolean): boolean {
+  return a || b && c || d;
+}
+
+function grouped(a: boolean, b: boolean, c: boolean): boolean {
+  return a && (b && c);
+}
+
+function nested(xs: number[], a: boolean): number {
+  for (const x of xs) {
+    switch (x) {
+      case 1: { if (a) return 1; return 2; }
+      default: return 3;
+    }
+  }
+  return 0;
+}
+'''
+# The white paper's run example costs 3, for `and and`, `or or` and `and`. Each of the others reads `and and`
+# left to right: one run through parentheses, two when a call or lambda holds the second. `and (or)` is two
+# runs, read through its parentheses.
+RUNS = '''\
+def paper(a, b, c, d, e, f):
+    return a and b and c or d or e and f
+
+
+def grouped(a, b, c):
+    return a and (b and c)
+
+
+def switched(a, b, c):
+    return a and (b or c)
+
+
+def called(a, b, c, g):
+    return a and g(b and c)
+
+
+def lambda_(a, b, c, g):
+    return a and g(lambda: b and c)
+'''
 
 
 def project(test, sources):
@@ -164,6 +252,18 @@ class ScoreTests(unittest.TestCase):
         self.assertEqual(SCORES, {row.path: (row.cognitive, row.cyclomatic, row.nesting, row.lines) for row in rows})
         self.assertEqual({"a.py": 1, "a.go": 3, "a.rs": 1, "A.java": 2, "a.ts": 1, "h.js": 1, "a.clj": 3},
                          {row.path: row.line for row in rows})
+
+    def test_cognitive_and_deep_match_baml_codequality_on_the_same_shapes(self):
+        rows = quality.measure(project(self, {}), {"b.ts": BAML_SHAPES})
+        # name: (cognitive, CC, deep); CC is ub's own count.
+        self.assertEqual({"b/nest": (14, 8, 4), "b/sw": (1, 4, 1), "b/chain": (2, 4, 0), "b/mixed": (3, 4, 0),
+                          "b/grouped": (1, 3, 0), "b/nested": (6, 5, 3)},
+                         {row.name: (row.cognitive, row.cyclomatic, row.nesting) for row in rows})
+
+    def test_a_run_reads_left_to_right_through_parentheses_and_stops_at_a_call_or_lambda(self):
+        rows = quality.measure(project(self, {}), {"r.py": RUNS})
+        self.assertEqual({"r/paper": 3, "r/grouped": 1, "r/switched": 2, "r/called": 2, "r/lambda_": 2},
+                         {row.name: row.cognitive for row in rows})
 
     def test_the_engines_keep_their_own_complexity_once_a_report_ends(self):
         from ub_cli.vendor.crapper.languages import python, treesitter
