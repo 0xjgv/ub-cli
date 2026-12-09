@@ -189,6 +189,14 @@ function chain(a: boolean, b: boolean, c: boolean, d: boolean): boolean {
   return a && b && c || d;
 }
 
+function mixed(a: boolean, b: boolean, c: boolean, d: boolean): boolean {
+  return a || b && c || d;
+}
+
+function grouped(a: boolean, b: boolean, c: boolean): boolean {
+  return a && (b && c);
+}
+
 function nested(xs: number[], a: boolean): number {
   for (const x of xs) {
     switch (x) {
@@ -198,6 +206,24 @@ function nested(xs: number[], a: boolean): number {
   }
   return 0;
 }
+'''
+# The white paper's run example costs 3, for `and and`, `or or` and `and`. Each of the others reads `and and`
+# left to right: one run through parentheses, two when a call or lambda holds the second.
+RUNS = '''\
+def paper(a, b, c, d, e, f):
+    return a and b and c or d or e and f
+
+
+def grouped(a, b, c):
+    return a and (b and c)
+
+
+def called(a, b, c, g):
+    return a and g(b and c)
+
+
+def lambda_(a, b, c, g):
+    return a and g(lambda: b and c)
 '''
 
 
@@ -225,8 +251,14 @@ class ScoreTests(unittest.TestCase):
     def test_cognitive_and_deep_match_baml_codequality_on_the_same_shapes(self):
         rows = quality.measure(project(self, {}), {"b.ts": BAML_SHAPES})
         # name: (cognitive, CC, deep); CC is ub's own count.
-        self.assertEqual({"b/nest": (14, 8, 4), "b/sw": (1, 4, 1), "b/chain": (2, 4, 0), "b/nested": (6, 5, 3)},
+        self.assertEqual({"b/nest": (14, 8, 4), "b/sw": (1, 4, 1), "b/chain": (2, 4, 0), "b/mixed": (3, 4, 0),
+                          "b/grouped": (1, 3, 0), "b/nested": (6, 5, 3)},
                          {row.name: (row.cognitive, row.cyclomatic, row.nesting) for row in rows})
+
+    def test_a_run_reads_left_to_right_through_parentheses_and_stops_at_a_call_or_lambda(self):
+        rows = quality.measure(project(self, {}), {"r.py": RUNS})
+        self.assertEqual({"r/paper": 3, "r/grouped": 1, "r/called": 2, "r/lambda_": 2},
+                         {row.name: row.cognitive for row in rows})
 
     def test_the_engines_keep_their_own_complexity_once_a_report_ends(self):
         from ub_cli.vendor.crapper.languages import python, treesitter

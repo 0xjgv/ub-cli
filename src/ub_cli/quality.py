@@ -3,8 +3,10 @@
 Each function gets four numbers:
   cognitive  Each branch, loop or switch costs 1 plus the branches, loops and switches open around
              it. A switch counts once, and its arms cost nothing. An `else`, an `else if` and each
-             run of one boolean operator cost 1, so `a && b && c || d` costs 2. An optional chain
-             and Rust's `?` cost nothing. After SonarSource's cognitive complexity.
+             run of one boolean operator cost 1. A run reads left to right through parentheses, not
+             into a call or lambda, so `a && b && c || d` and `a && (b && c) || d` cost 2 and
+             `a || b && c || d` costs 3. An optional chain and Rust's `?` cost nothing. After
+             SonarSource's cognitive complexity.
   CC         Cyclomatic complexity as `ub crap` counts it: decisions plus one.
   deep       The most branches, loops and switches open at once.
   lines      The lines the function spans.
@@ -47,11 +49,13 @@ NEST, FLAT, FREE = (1, True), (1, False), (0, False)
 SWITCHES = {"match_statement", "expression_switch_statement", "type_switch_statement", "select_statement",
             "match_expression", "switch_expression", "switch_statement"}
 # The decisions that open no block: an arm of a switch, match or select (a case label in Java), an
-# optional chain, Rust's `?`, Python's `elif`, and the boolean and null operators.
+# optional chain, Rust's `?` and Python's `elif`.
 KINDS = {**dict.fromkeys(("case_clause", "expression_case", "type_case", "communication_case", "default_case",
                           "match_arm", "switch_case", "switch_default", "switch_label", "optional_chain", "?.",
                           "try_expression"), FREE),
-         **dict.fromkeys(("elif_clause", "boolean_operator", "binary_expression"), FLAT)}
+         "elif_clause": FLAT}
+# The nodes of the boolean and null operators, which cost by the run they belong to.
+LOGICAL = {"boolean_operator", "binary_expression"}
 IFS = {"if_statement", "if_expression"}
 METRICS = ("cognitive", "cyclomatic", "nesting", "lines")
 LABELS = {"cognitive": "cognitive", "cyclomatic": "CC", "nesting": "deep", "lines": "lines"}
@@ -95,24 +99,50 @@ def _on_if(node) -> bool:
     return holder.type in IFS
 
 
-def _continues(node) -> bool:
-    """Whether node is an operator right under one of its own, as the inner `&&` of a && b && c is."""
-
-    operator = node.child_by_field_name("operator")
-    above = node.parent.child_by_field_name("operator")
-    return operator is not None and getattr(above, "type", None) == operator.type
+def _logical(node, is_decision) -> bool:
+    return node.type in LOGICAL and is_decision(node)
 
 
-def _kind(node, decision: bool) -> tuple[int, bool]:
+def _operators(node, is_decision) -> list:
+    """The operator tokens of the boolean expression node heads, reached through its operators and
+    parentheses only, so a call or lambda among its operands holds an expression of its own."""
+
+    found, stack = [], [node]
+    while stack:
+        current = stack.pop()
+        if _logical(current, is_decision):
+            found.append(current.child_by_field_name("operator"))
+        elif current.type != "parenthesized_expression":
+            continue
+        stack.extend(current.children)
+    return found
+
+
+def _runs(node, is_decision) -> int:
+    """What the operator node costs. The outermost operator of a boolean expression, seen through
+    parentheses, pays for each run of one operator in it, read in source order; the others pay 0."""
+
+    holder = node.parent
+    while holder.type == "parenthesized_expression":
+        holder = holder.parent
+    if _logical(holder, is_decision):
+        return 0
+    kinds = [operator.type for operator in sorted(_operators(node, is_decision), key=lambda token: token.start_byte)]
+    return 1 + sum(kind != after for kind, after in zip(kinds, kinds[1:]))
+
+
+def _kind(node, decision: bool, is_decision) -> tuple[int, bool]:
     """How node adds to the cognitive score. A switch nests, and so does a decision KINDS does not list.
-    An if's `else` is flat and pays for an if right after it. An operator that continues a run is free."""
+    An if's `else` is flat and pays for an if right after it. An operator is flat and costs its runs."""
 
     if node.type in SWITCHES:
         return NEST
     if node.type == "else":
         return FLAT if _on_if(node) else FREE
-    if not decision or _else_if(node) or _continues(node):
+    if not decision or _else_if(node):
         return FREE
+    if node.type in LOGICAL:
+        return _runs(node, is_decision), False
     return KINDS.get(node.type, NEST)
 
 
@@ -126,7 +156,7 @@ def score(node, is_decision, skip) -> Score:
         if skip(current):
             continue
         decision = is_decision(current)
-        cost, deepens = _kind(current, decision)
+        cost, deepens = _kind(current, decision, is_decision)
         cyclomatic += decision
         cognitive += cost + depth * deepens
         inner = depth + deepens
