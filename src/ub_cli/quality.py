@@ -1,11 +1,12 @@
 """Report how hard each function is to follow. It gates nothing: the exit is 0 unless a path or Git fails.
 
 Each function gets four numbers:
-  cognitive  Each branch or loop costs 1 plus the branches and loops open around it. A case arm,
-             an `else if` and a boolean operator cost 1. After SonarSource's cognitive complexity,
-             which counts a whole switch once.
+  cognitive  Each branch, loop or switch costs 1 plus the branches, loops and switches open around
+             it. A switch counts once, and its arms cost nothing. An `else`, an `else if` and each
+             run of one boolean operator cost 1, so `a && b && c || d` costs 2. An optional chain
+             and Rust's `?` cost nothing. After SonarSource's cognitive complexity.
   CC         Cyclomatic complexity as `ub crap` counts it: decisions plus one.
-  deep       The most branches and loops open at once.
+  deep       The most branches, loops and switches open at once.
   lines      The lines the function spans.
 
 Rows sort worst first by cognitive. A test file is left out unless a path names it.
@@ -39,14 +40,18 @@ from ub_cli.vendor.crapper.languages import functions_in_file
 
 # The language modules that score a function through treesitter.complexity.
 TREE_SITTER = ("golang", "java", "python", "rust", "typescript")
-# Decisions that open no block: boolean and null operators, optional chains, Rust's `?`, and a Java
-# case label, whose statements sit beside it.
-FLAT = {"boolean_operator", "binary_expression", "optional_chain", "?.", "try_expression", "switch_label"}
-# One arm of a switch, match or select, holding its statements.
-ARMS = {"case_clause", "expression_case", "type_case", "communication_case", "default_case",
-        "match_arm", "switch_case", "switch_default"}
-# What holds a Java case label and its statements.
-ARM_BODIES = {"switch_block_statement_group", "switch_rule"}
+# What a node adds to the cognitive score: (its cost, whether it deepens what it holds). A node that
+# deepens also costs its depth, the branches, loops and switches open around it.
+NEST, FLAT, FREE = (1, True), (1, False), (0, False)
+# A switch, match or select. No grammar counts one as a decision; each of its arms is one.
+SWITCHES = {"match_statement", "expression_switch_statement", "type_switch_statement", "select_statement",
+            "match_expression", "switch_expression", "switch_statement"}
+# The decisions that open no block: an arm of a switch, match or select (a case label in Java), an
+# optional chain, Rust's `?`, Python's `elif`, and the boolean and null operators.
+KINDS = {**dict.fromkeys(("case_clause", "expression_case", "type_case", "communication_case", "default_case",
+                          "match_arm", "switch_case", "switch_default", "switch_label", "optional_chain", "?.",
+                          "try_expression"), FREE),
+         **dict.fromkeys(("elif_clause", "boolean_operator", "binary_expression"), FLAT)}
 IFS = {"if_statement", "if_expression"}
 METRICS = ("cognitive", "cyclomatic", "nesting", "lines")
 LABELS = {"cognitive": "cognitive", "cyclomatic": "CC", "nesting": "deep", "lines": "lines"}
@@ -71,10 +76,8 @@ class Row(NamedTuple):
 
 
 def _else_if(node) -> bool:
-    """Whether node goes on an if that is already open: `elif`, or an if in an else's place."""
+    """Whether node is an if in an else's place, which its `else` pays for."""
 
-    if node.type == "elif_clause":
-        return True
     if node.type not in IFS:
         return False
     parent = node.parent
@@ -82,6 +85,35 @@ def _else_if(node) -> bool:
         return True
     alternative = parent.child_by_field_name("alternative") if parent.type in IFS else None
     return alternative is not None and alternative.id == node.id
+
+
+def _on_if(node) -> bool:
+    """Whether the `else` keyword node belongs to an if, bare or in an else_clause, not to a Python loop
+    or try, a conditional expression or a Rust let."""
+
+    holder = node.parent.parent if node.parent.type == "else_clause" else node.parent
+    return holder.type in IFS
+
+
+def _continues(node) -> bool:
+    """Whether node is an operator right under one of its own, as the inner `&&` of a && b && c is."""
+
+    operator = node.child_by_field_name("operator")
+    above = node.parent.child_by_field_name("operator")
+    return operator is not None and getattr(above, "type", None) == operator.type
+
+
+def _kind(node, decision: bool) -> tuple[int, bool]:
+    """How node adds to the cognitive score. A switch nests, and so does a decision KINDS does not list.
+    An if's `else` is flat and pays for an if right after it. An operator that continues a run is free."""
+
+    if node.type in SWITCHES:
+        return NEST
+    if node.type == "else":
+        return FLAT if _on_if(node) else FREE
+    if not decision or _else_if(node) or _continues(node):
+        return FREE
+    return KINDS.get(node.type, NEST)
 
 
 def score(node, is_decision, skip) -> Score:
@@ -93,16 +125,12 @@ def score(node, is_decision, skip) -> Score:
         current, depth = stack.pop()
         if skip(current):
             continue
-        inner = depth + (current.type in ARM_BODIES)
-        if is_decision(current):
-            cyclomatic += 1
-            cognitive += 1
-            if current.type in ARMS:
-                inner = depth + 1
-            elif current.type not in FLAT and not _else_if(current):
-                cognitive += depth
-                inner = depth + 1
-            deepest = max(deepest, inner)
+        decision = is_decision(current)
+        cost, deepens = _kind(current, decision)
+        cyclomatic += decision
+        cognitive += cost + depth * deepens
+        inner = depth + deepens
+        deepest = max(deepest, inner)
         stack.extend((child, inner) for child in reversed(current.children))
     scored = Score(cyclomatic)
     scored.cognitive, scored.nesting = cognitive, deepest

@@ -351,9 +351,9 @@ Quality: 3 functions, 4 cognitive, 6 CC, 10 lines
 
 | Number | Meaning |
 | --- | --- |
-| cognitive | Each branch or loop costs 1 plus the branches and loops open around it. A case arm, an `else if` and a boolean operator cost 1. It follows SonarSource's cognitive complexity, which counts a whole switch once. |
+| cognitive | Each branch, loop or switch costs 1 plus the branches, loops and switches open around it. A switch counts once, and its arms cost nothing. An `else`, an `else if` and each run of one boolean operator cost 1, so `a && b && c \|\| d` costs 2. An optional chain and Rust's `?` cost nothing. It follows SonarSource's cognitive complexity. |
 | CC | Cyclomatic complexity as `ub crap` counts it: decisions plus one. |
-| deep | The most branches and loops open at once. |
+| deep | The most branches, loops and switches open at once. |
 | lines | The lines the function spans. |
 
 Rows sort worst first by cognitive, and the summary line totals each number
@@ -381,6 +381,9 @@ Limits:
   added above another shifts their rows; the summary line still holds.
 - Clojure functions have a CC and no cognitive or deep, shown as `-`.
 - A nested function or lambda adds no depth.
+- An operator continues a run only right under one of its own, so `a || b && c || d`
+  and `a && (b && c)` each cost 2. `baml codequality` reads runs in source order and
+  counts 3 and 1.
 
 ## Development and releases
 
