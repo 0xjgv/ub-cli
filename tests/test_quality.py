@@ -208,7 +208,8 @@ function nested(xs: number[], a: boolean): number {
 }
 '''
 # The white paper's run example costs 3, for `and and`, `or or` and `and`. Each of the others reads `and and`
-# left to right: one run through parentheses, two when a call or lambda holds the second.
+# left to right: one run through parentheses, two when a call or lambda holds the second. `and (or)` is two
+# runs, read through its parentheses.
 RUNS = '''\
 def paper(a, b, c, d, e, f):
     return a and b and c or d or e and f
@@ -216,6 +217,10 @@ def paper(a, b, c, d, e, f):
 
 def grouped(a, b, c):
     return a and (b and c)
+
+
+def switched(a, b, c):
+    return a and (b or c)
 
 
 def called(a, b, c, g):
@@ -257,7 +262,7 @@ class ScoreTests(unittest.TestCase):
 
     def test_a_run_reads_left_to_right_through_parentheses_and_stops_at_a_call_or_lambda(self):
         rows = quality.measure(project(self, {}), {"r.py": RUNS})
-        self.assertEqual({"r/paper": 3, "r/grouped": 1, "r/called": 2, "r/lambda_": 2},
+        self.assertEqual({"r/paper": 3, "r/grouped": 1, "r/switched": 2, "r/called": 2, "r/lambda_": 2},
                          {row.name: row.cognitive for row in rows})
 
     def test_the_engines_keep_their_own_complexity_once_a_report_ends(self):
