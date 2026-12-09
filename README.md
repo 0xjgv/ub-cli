@@ -330,6 +330,58 @@ test command runs first on the original code and then against mutations.
 Reference the source relative to the working directory so the tests exercise
 the mutated copy.
 
+## Quality report
+
+`ub quality` reports how hard each function is to follow. It gates nothing: it
+exits 0 unless a path or Git fails, when it exits 2 with one cause line.
+
+```sh
+ub quality                      # the 10 worst functions of the project
+ub quality --all src/pkg        # every function under src/pkg
+ub quality --base origin/main   # what this branch changed
+ub quality --json               # every row, for other tools
+```
+
+```text
+Quality: 3 functions, 4 cognitive, 6 CC, 10 lines
+  3 cognitive, 3 CC, 2 deep, 5 lines: pkg/m.py:5 pkg.m/two
+  1 cognitive, 2 CC, 1 deep, 3 lines: pkg/m.py:12 pkg.m/three
+  0 cognitive, 1 CC, 0 deep, 2 lines: pkg/m.py:1 pkg.m/one
+```
+
+| Number | Meaning |
+| --- | --- |
+| cognitive | Each branch or loop costs 1 plus the branches and loops open around it. A case arm, an `else if` and a boolean operator cost 1. It follows SonarSource's cognitive complexity, which counts a whole switch once. |
+| CC | Cyclomatic complexity as `ub crap` counts it: decisions plus one. |
+| deep | The most branches and loops open at once. |
+| lines | The lines the function spans. |
+
+Rows sort worst first by cognitive, and the summary line totals each number
+but `deep`. A test file is left out unless a path names it, as in `ub crap`.
+A path that names no source file exits 2.
+
+With `--base REF` the report holds only the functions that are new, removed or
+scored differently than at the merge base of `HEAD` and `REF`, uncommitted and
+untracked files included. Each number is the change since then, so the summary
+line says what a branch added. A path may name a file or directory that is gone:
+
+```text
+Quality since 3f2a91c: 5 functions changed score, +2 cognitive, +1 CC, +1 lines
+  +3 cognitive, +3 CC, +2 deep, +5 lines: pkg/new.py:1 pkg.new/two (new)
+  +2 cognitive, +1 CC, +1 deep, +1 lines: pkg/m.py:5 pkg.m/three (was 1 cognitive)
+  +1 cognitive, +2 CC, +1 deep, +3 lines: lib/renamed.py:1 lib.renamed/three (new)
+  -1 cognitive, -2 CC, -1 deep, -3 lines: lib/old.py:1 lib.old/three (removed)
+  -3 cognitive, -3 CC, -2 deep, -5 lines: pkg/gone.py:1 pkg.gone/two (removed)
+```
+
+Limits:
+
+- A renamed file reads as one removed and one new; so does a renamed function.
+- Functions of one name in a file, such as overloads, pair up in order. One
+  added above another shifts their rows; the summary line still holds.
+- Clojure functions have a CC and no cognitive or deep, shown as `-`.
+- A nested function or lambda adds no depth.
+
 ## Development and releases
 
 Run `make test` for the test suite and `make build-native` to produce the
