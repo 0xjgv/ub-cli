@@ -68,6 +68,25 @@ class ProjectInitTests(RepositoryTests):
         self.initialize()
         self.assertEqual(before, [(p.read_bytes(), p.stat().st_mtime_ns) for p in files])
 
+    def test_ignores_what_default_runs_generate_and_upgrades_the_block(self):
+        (self.root / ".gitignore").write_text(
+            "secrets/\n\n# ub:begin\n/.metrics/\n/target/mutation-workers/\n/target/mutator-backup/\n# ub:end\n")
+        self.initialize()
+        self.initialize()
+        self.assertEqual((self.root / ".gitignore").read_text().count("# ub:begin"), 1)
+        generated = [".metrics/crap.edn", "target/mutation-workers/0/a.py", "target/mutator-backup/a.py",
+                     "target/coverage/python/lcov.info", "target/coverage/python/.coverage",
+                     "target/coverage/typescript/pkg/lcov.info", "target/coverage/rust/lcov.info",
+                     "target/coverage/go/coverage.out", "svc/api/target/coverage/go/coverage.out",
+                     "coverage/lcov.info.ub-stale", "target/site/jacoco/jacoco.xml.ub-stale"]
+        owned = ["target/coverage/lcov.info", "coverage/lcov.info", "target/site/jacoco/jacoco.xml"]
+        for name in generated + owned:
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / name).write_text("x\n")
+        untracked = self.git("status", "--porcelain", "--untracked-files=all").splitlines()
+        self.assertEqual(sorted(line[3:] for line in untracked if line.startswith("?? ")),
+                         sorted([".gitignore", ".ub/check", ".ub/ratchet", "AGENTS.md", "CLAUDE.md"] + owned))
+
     def test_writes_the_ratchet_once_and_never_overwrites_it(self):
         (self.root / "t.py").write_text("x = 1  # noqa\n")
         self.initialize()

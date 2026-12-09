@@ -77,7 +77,9 @@ Use the source directory for your project, repeat `-s` for multiple trees, or
 omit it to check the whole project. `ub init` creates an executable `.ub/check`
 that runs `ub check`, writes `.ub/ratchet` with the current escape-hatch counts
 (see [Escape-hatch ratchet](#escape-hatch-ratchet)) unless one exists, adds a managed instruction block to `AGENTS.md` and
-`CLAUDE.md`, and ignores generated metrics and mutation-worker directories.
+`CLAUDE.md`, and ignores what ub's own runs write: metrics, mutation workers and
+backups, the default coverage reports under `target/coverage/<language>/`, and
+`*.ub-stale` reports set aside during a check.
 It does not run tests or install hooks. Review and commit these files so new
 agent sessions and teammates use the same workflow. Other instructions are
 preserved, including in-repository symlinks between instruction files.
