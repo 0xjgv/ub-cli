@@ -26,6 +26,17 @@ or otherwise edit `.ub/` unless the user asks.
 """
 
 
+IGNORED = """/.metrics/
+/target/mutation-workers/
+/target/mutator-backup/
+/target/coverage/python/
+/target/coverage/typescript/
+/target/coverage/rust/
+**/target/coverage/go/
+*.ub-stale
+"""
+
+
 COMMAND_FLAGS = ("coverage_command", "test_command", "max_workers")
 
 
@@ -124,7 +135,7 @@ def add_instructions(root: Path, pending: dict) -> None:
     for name in ("AGENTS.md", "CLAUDE.md", ".gitignore"):
         path = local_file(root, name)
         text = path.read_text() if path.exists() else ""
-        body = INSTRUCTIONS if name != ".gitignore" else "/.metrics/\n/target/mutation-workers/\n/target/mutator-backup/"
+        body = INSTRUCTIONS if name != ".gitignore" else IGNORED
         content = managed_block(text, body, markdown=name != ".gitignore")
         if path in pending and pending[path] != (content, None):
             raise ValueError(f"Setup files resolve to the same path: {path}")
