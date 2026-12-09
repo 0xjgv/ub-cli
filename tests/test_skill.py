@@ -35,6 +35,7 @@ class SkillInstallTests(unittest.TestCase):
                 self.assertEqual(f"Installed: {skill}\nInvoke {invocation} in {target}.\n", self.stdout)
                 self.assertIn("name: ub-mode", skill.read_text())
                 self.assertIn("ub dry --threshold 0.8", skill.read_text())
+                self.assertIn("ub quality --base", skill.read_text())
                 self.assertIn("MIT License", skill.with_name("LICENSE").read_text())
                 timestamp = skill.stat().st_mtime_ns
                 self.assertEqual(self.install(target), 0)

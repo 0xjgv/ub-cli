@@ -61,6 +61,7 @@ class ProjectInitTests(RepositoryTests):
         self.assertTrue((self.root / "CLAUDE.md").is_symlink())
         self.assertTrue((self.root / "AGENTS.md").read_text().startswith("# Existing rules\nKeep these.\n"))
         self.assertIn("./.ub/check", (self.root / "CLAUDE.md").read_text())
+        self.assertIn("ub quality --base", (self.root / "CLAUDE.md").read_text())
         self.assertTrue((self.root / ".gitignore").read_text().startswith("secrets/\n"))
         self.executable(check, "exit 0\n")
         files = [check, self.root / "AGENTS.md", self.root / ".gitignore"]

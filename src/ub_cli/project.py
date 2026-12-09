@@ -16,6 +16,10 @@ mutation testing. After changing production code or tests, run `./.ub/check`
 from the repository root before declaring the work complete. Fix failures
 within the task's scope; report unresolved failures or checks you could not run.
 The command contains this repository's source scope and coverage/test commands.
+While editing, run `ub quality <path>` on a source file or directory you changed.
+Read the highest-scoring functions first. Use `ub quality --base <ref>` to see
+what changed since the branch point. These scores are advisory. Simplify code
+that is hard to follow; do not split a function just to lower its score.
 Use `ub COMMAND --help` for focused diagnostics. `--changed` selects working-tree
 changes, not the committed changes in a pull request.
 Do not weaken the check, skip hooks, or claim success without a passing run.
